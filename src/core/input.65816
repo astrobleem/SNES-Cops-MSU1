@@ -1,0 +1,671 @@
+.include "src/core/input.h"
+.section "core.input"
+
+core.input.init:
+  php
+  rep #$31
+  ; This WRAM section is outside the boot-time zero page clear.
+  ldx.w #inputEnd-inputBegin
+- dex
+  dex
+  stz.w inputBegin,x
+  bne -
+  lda #128
+  sta.w livePointerX
+  lda #VIDEO.HEIGHT/2
+  sta.w livePointerY
+  sep #$20
+  lda #WRIO_JOY2_IOBIT_LATCH | WRIO_JOY1_IOBIT
+  sta.l WRIO
+  lda.l STAT78
+  and #STAT78_NTSC_PAL
+  beq +
+    lda #VIDEO.TOP.PAL
+    bra ++
++ lda #VIDEO.TOP.NTSC
+++ sta.w pointerTop
+  rep #$31
+  ldx #INPUT.DEVICE.ID.0
+  jsr core.input.reset
+  jsr core.input.consume
+  plp
+  rts
+
+/**
+* @param a<int,16bit> button mask
+* @param x<int,8bit> input device id
+*/
+core.input.setMask:
+  php
+  rep #$31
+  jsr _getInputDevicePointer
+  sta.w inputDevice.mask,x
+  plp
+  rts
+
+/**
+* @param x<int,8bit> input device id
+*/
+core.input.get.press:
+  php
+  rep #$31
+  jsr _getInputDevicePointer
+  lda.w inputDevice.press,x
+  and.w inputDevice.mask,x
+  plp
+  rts
+
+/**
+* @param x<int,8bit> input device id
+*/
+core.input.get.trigger:
+  php
+  rep #$31
+  jsr _getInputDevicePointer
+  lda.w inputDevice.trigger,x
+  and.w inputDevice.mask,x
+  plp
+  rts
+
+/**
+* @param x<int,8bit> input device id
+* @return x<int,16bit> input device pointer
+*/
+_getInputDevicePointer:
+  php
+  rep #$31
+  pha
+  txa
+  and.w #$ff
+  cmp #INPUT.DEVICE.ID.MAX
+  bcc +
+	pha
+	TRIGGER_ERROR E_BadInputDevice
+
++
+  asl a
+  asl a
+  asl a
+  tax
+  pla
+  plp
+  rts
+
+/**
+* @param x<int,8bit> input device id
+*/
+core.input.reset:
+  php
+  rep #$31
+  jsr core.input.resetMask
+  stz.w inputDevice.trigger,x
+  stz.w GLOBAL.pendingTrigger
+  stz.w inputDevice.old,x
+  stz.w inputDevice.press,x
+  plp
+  rts
+
+/**
+* @param x<int,8bit> input device id
+*/
+core.input.resetMask:
+  php
+  rep #$31
+  lda #$ffff
+  jsr core.input.setMask
+  plp
+  rts
+
+; Deliver an immutable pointer/button snapshot to the object loop. A tap
+; followed by movement during a delayed tick must use the tap's coordinates.
+core.input.consume:
+  rep #$31
+  lda.w inputDevice.old
+  sta.w inputDevice.press
+  stz.w scopeFired
+  stz.w justifierFired
+  lda.w GLOBAL.pendingTrigger
+  trb.w GLOBAL.pendingTrigger
+  sta.w inputDevice.trigger
+  bit #JOY_BUTTON_A
+  beq _livePosition
+    lda.w clickX
+    sta.w pointerPixelX
+    lda.w clickY
+    sta.w pointerPixelY
+    lda.w clickDevice
+    cmp #2
+    bne +
+      inc.w scopeFired
+      bra _publishPointer
++   cmp #3
+    bne _publishPointer
+      inc.w justifierFired
+    bra _publishPointer
+_livePosition:
+  lda.w livePointerX
+  sta.w pointerPixelX
+  lda.w livePointerY
+  sta.w pointerPixelY
+  lda.w livePointerDevice
+_publishPointer:
+  sta.w pointerDevice
+  ldx.w pointerPixelX
+  lda.l cpNormX,x
+  and #$ff
+  sta.w pointerNormX
+  ldx.w pointerPixelY
+  lda.l cpNormY,x
+  and #$ff
+  sta.w pointerNormY
+  rts
+
+; MSU DMA can span the time of the automatic controller read. Use one
+; manual latch for both ports after DMA, including the extra serial bits.
+; Another latch would flip the Justifier field or lose Scope/mouse data.
+core.input.refresh:
+  php
+  rep #$31
+  sep #$20
+  lda #JOYSER0_LATCH
+  sta.l JOYSER0
+  ldx #8
+- dex
+  bne -
+  lda #0
+  sta.l JOYSER0
+  ldx #4
+- dex
+  bne -
+  ldx #8
+- lda.l JOYSER0
+  lsr a
+  rol.w portOne&$ffff+1
+  lda.l JOYSER1
+  lsr a
+  rol.w portTwo&$ffff+1
+  dex
+  bne -
+  ldx #8
+- lda.l JOYSER0
+  lsr a
+  rol.w portOne
+  lda.l JOYSER1
+  lsr a
+  rol.w portTwo
+  dex
+  bne -
+
+  rep #$31
+  stz.w buttonsNow
+  stz.w mouseDetected
+  lda.w portOne
+  jsr _checkPort
+  lda.w portTwo
+  jsr _checkPort
+  jsr _movePad
+  jsr _readMouse
+  jsr _readGun
+
+  ; Collect edges during slow object ticks without releasing held buttons.
+  lda.w inputDevice.old
+  eor #$ffff
+  and.w buttonsNow
+  bit #JOY_BUTTON_A
+  beq _saveEdges
+    pha
+    lda.w GLOBAL.pendingTrigger
+    bit #JOY_BUTTON_A
+    bne _alreadyPending
+      ldx.w livePointerX
+      stx.w clickX
+      ldx.w livePointerY
+      stx.w clickY
+      ldx.w livePointerDevice
+      stx.w clickDevice
+_alreadyPending:
+    pla
+_saveEdges:
+  ora.w GLOBAL.pendingTrigger
+  sta.w GLOBAL.pendingTrigger
+  lda.w buttonsNow
+  sta.w inputDevice.old
+  plp
+  rts
+
+; Standard pads end with 0000. Do not interpret peripheral IDs as buttons.
+_checkPort:
+  bit #$000f
+  bne +
+    tsb.w buttonsNow
++ rts
+
+_movePad:
+  lda.w buttonsNow
+  bit #JOY_DIR_UP | JOY_DIR_DOWN | JOY_DIR_LEFT | JOY_DIR_RIGHT | JOY_BUTTON_A | JOY_BUTTON_B
+  bne +
+    rts
++ stz.w livePointerDevice
+  ldx #3
+  bit #JOY_BUTTON_Y
+  beq +
+    ldx #1
++ stx.w padStep
+  bit #JOY_DIR_LEFT
+  beq +
+    lda.w livePointerX
+    sec
+    sbc.w padStep
+    sta.w livePointerX
++ lda.w buttonsNow
+  bit #JOY_DIR_RIGHT
+  beq +
+    lda.w livePointerX
+    clc
+    adc.w padStep
+    sta.w livePointerX
++ lda.w buttonsNow
+  bit #JOY_DIR_UP
+  beq +
+    lda.w livePointerY
+    sec
+    sbc.w padStep
+    sta.w livePointerY
++ lda.w buttonsNow
+  bit #JOY_DIR_DOWN
+  beq _clampPointer
+    lda.w livePointerY
+    clc
+    adc.w padStep
+    sta.w livePointerY
+
+_clampPointer:
+  lda.w livePointerX
+  bpl +
+    stz.w livePointerX
+    bra ++
++ cmp #256
+  bcc ++
+    lda #255
+    sta.w livePointerX
+++ lda.w livePointerY
+  bpl +
+    stz.w livePointerY
+    rts
++ cmp #VIDEO.HEIGHT
+  bcc +
+    lda #VIDEO.HEIGHT-1
+    sta.w livePointerY
++ rts
+
+; Mouse report is 00000000 RLss0001 Y X. Respect the mouse's selected
+; sensitivity: clocking while latched would disturb every other peripheral.
+_readMouse:
+  ldx #0
+  lda.w portOne
+  and #$ff0f
+  cmp #1
+  beq _mouseFound
+    inx
+    lda.w portTwo
+    and #$ff0f
+    cmp #1
+    beq _mouseFound
+      stz.w mouseChord
+      rts
+_mouseFound:
+  txa
+  inc a
+  sta.w mouseDetected
+  lda.w portOne
+  cpx #0
+  beq +
+    lda.w portTwo
++ and #$c0
+  sta.w mouseButtons
+  jsr _mouseByte
+  sta.w mouseDeltaY
+  jsr _mouseByte
+  sta.w mouseDeltaX
+  ora.w mouseDeltaY
+  ora.w mouseButtons
+  bne +
+    stz.w mouseChord
+    rts
++ lda #1
+  sta.w livePointerDevice
+  lda.w mouseDeltaX
+  clc
+  adc.w livePointerX
+  sta.w livePointerX
+  lda.w mouseDeltaY
+  clc
+  adc.w livePointerY
+  sta.w livePointerY
+  jsr _clampPointer
+
+  lda.w mouseButtons
+  bne +
+    stz.w mouseChord
+    rts
++ cmp #$c0
+  bne +
+    lda #JOY_BUTTON_START
+    sta.w mouseChord
+    tsb.w buttonsNow
+    rts
++ ldx.w mouseChord
+  bne _mouseDone             ; suppress one remaining button on chord release
+  cmp #$40
+  bne +
+    lda #JOY_BUTTON_A
+    bra ++
++ lda #JOY_BUTTON_B
+++ tsb.w buttonsNow
+_mouseDone:
+  rts
+
+; Read eight more bits from port X without another strobe. Preserve
+; enough time between clocks for both original and optical mice.
+_serialByte:
+  sep #$20
+  ldy #8
+  lda #0
+- pha
+  lda.l JOYSER0,x
+  lsr a
+  pla
+  rol a
+  dey
+  bne -
+  rep #$20
+  and #$ff
+  rts
+
+_mouseByte:
+  jsr _serialByte
+  ; Mouse motion uses sign/magnitude. Negative zero is zero.
+  bit #$80
+  beq +
+    eor #$ff7f
+    inc a
++ rts
+
+; Port 2 only. See https://snes.nesdev.org/wiki/Konami_Justifier
+; 000E 55xx, MSB first. The high five bits of xx carry buttons and field.
+_readGun:
+  stz.w scopeDetected
+  stz.w justifierDetected
+  stz.w scopeCalibrating
+  lda.w portTwo
+  cmp #$000e
+  bne _checkScope
+    ldx #1
+    jsr _serialByte
+    sta.w justifierReport
+    jsr _serialByte
+    bit #$07
+    bne _noGun
+    ldx.w justifierReport
+    cpx #$55
+    bne _noGun
+    sta.w justifierReport
+    inc.w justifierDetected
+    lda #3
+    bra _gunFound
+_checkScope:
+  and #$0cff
+  cmp #$00ff
+  bne _noGun
+    inc.w scopeDetected
+    lda #2
+    bra _gunFound
+_noGun:
+  lda #0
+_gunFound:
+  cmp.w gunDevice
+  beq +
+    sta.w gunDevice
+    stz.w scopeLastButtons
+    stz.w scopePending
+    stz.w scopeTrack
+    stz.w scopeRepeat
+    stz.w scopeOffsetX
+    stz.w scopeOffsetY
++ ; Read STAT78 exactly once, even on an invalid or inactive field. This
+  ; consumes the latch flag and resets both low/high counter read toggles.
+  sep #$20
+  lda.l STAT78
+  and #STAT78_EXT_LATCH
+  rep #$20
+  and #$ff
+  tay
+  lda.w gunDevice
+  bne +
+    rts
++ lda.w buttonsNow
+  bit #JOY_BUTTON_SELECT
+  beq +
+    inc.w scopeCalibrating
++ lda.w justifierDetected
+  beq _readScope
+
+  ; Trigger and Start are reported every field. Ignore the pink gun's
+  ; buttons. A held blue trigger fires once, including a tap between latches.
+  lda.w justifierReport
+  bit #$20
+  beq +
+    lda #JOY_BUTTON_START
+    tsb.w buttonsNow
++ lda.w justifierReport
+  and #$80
+  beq _saveJustifierTrigger
+  ldx.w scopeLastButtons
+  bne _saveJustifierTrigger
+    sta.w scopeLastButtons
+    lda #1
+    sta.w scopePending
+    lda.w scopeCalibrating
+    sta.w scopeCalibratePending
+    ; A beam already latched at the trigger edge may be from the previous
+    ; aim. Sample the next blue field, even if the trigger is released.
+    rts
+_saveJustifierTrigger:
+  sta.w scopeLastButtons
+  ; The strobe already changed the selection. Bit 3 SET means the field
+  ; just completed was blue. Only that field can resolve a pending shot.
+  lda.w justifierReport
+  bit #$08
+  bne +
+    rts
++ cpy #0
+  bne +
+    jmp _scopeOffscreen         ; no beam on blue, no cached hit
++ lda.w scopePending
+  bne _justifierAim
+  ; Do not overwrite a simultaneous port 1 pad or mouse action.
+  lda.w buttonsNow
+  bit #JOY_DIR_UP | JOY_DIR_DOWN | JOY_DIR_LEFT | JOY_DIR_RIGHT | JOY_BUTTON_A | JOY_BUTTON_B
+  bne _justifierIdle
+  lda.w mouseDetected
+  beq _justifierAim
+  lda.w mouseDeltaX
+  ora.w mouseDeltaY
+  ora.w mouseButtons
+  bne _justifierIdle
+_justifierAim:
+  jmp _gunBeam
+_justifierIdle:
+  rts
+
+_readScope:
+  lda.w portTwo
+  bit #$0100                    ; receiver noise cancels any pending click
+  beq +
+    stz.w scopePending
+    stz.w scopeTrack
+    rts
++ and #$1000                    ; Scope Pause equals joypad Start
+  tsb.w buttonsNow
+  lda.w portTwo
+  bit #$4000                    ; Cursor requests tracking, never a click
+  beq +
+    lda #6
+    sta.w scopeTrack
++ lda.w scopeRepeat
+  beq +
+    dec.w scopeRepeat
++ lda.w portTwo
+  bpl _scopeReleased
+  ; The trigger is a pulse on real receivers and may be held in emulators.
+  lda.w scopeLastButtons
+  bpl _scopePressed
+  lda.w portTwo
+  bit #$2000
+  beq _scopeReleased
+  lda.w scopeRepeat
+  bne _scopeReleased
+_scopePressed:
+  lda #6
+  sta.w scopeRepeat
+  sta.w scopePending
+  lda.w scopeCalibrating
+  sta.w scopeCalibratePending
+_scopeReleased:
+  lda.w portTwo
+  sta.w scopeLastButtons
+  bit #$0200                    ; null report / off-screen
+  bne _scopeOffscreen
+  cpy #0
+  bne _scopeFresh
+  ; The asynchronous raster pulse can arrive after the trigger report.
+  ; Never fall back to a stale position. Give it a full receiver cycle.
+  lda.w scopeTrack
+  beq +
+    dec.w scopeTrack
++ lda.w scopePending
+  beq _scopeIdle
+    dec.w scopePending
+    bne _scopeIdle
+    bra _scopeReload
+_scopeOffscreen:
+  stz.w scopeTrack
+  lda.w scopePending
+  beq _scopeIdle
+  stz.w scopePending
+_scopeReload:
+  lda.w scopeCalibratePending
+  bne _scopeIdle
+  lda.w gunDevice
+  sta.w livePointerDevice
+  lda #JOY_BUTTON_B
+  tsb.w buttonsNow
+_scopeIdle:
+  rts
+
+_scopeFresh:
+  lda.w scopePending
+  bne _gunBeam
+  lda.w scopeTrack
+  beq _scopeIdle
+    dec.w scopeTrack
+    lda.w buttonsNow
+    bit #JOY_BUTTON_A | JOY_BUTTON_B
+    bne _scopeIdle
+
+_gunBeam:
+  sep #$20
+  lda.l OPHCT
+  sta.w scopeBeamX
+  lda.l OPHCT
+  and #1
+  sta.w scopeBeamX&$ffff+1
+  lda.l OPVCT
+  sta.w scopeBeamY
+  lda.l OPVCT
+  and #1
+  sta.w scopeBeamY&$ffff+1
+  rep #$31
+
+  ; SNES raster origin is 40 dots before x=0, scanline 1 is the first
+  ; rendered row. Remove the same top border as the FMV mask.
+  lda.w scopeBeamX
+  sec
+  sbc #40
+  sta.w scopeBeamX
+  lda.w scopeBeamY
+  sec
+  sbc #1
+  sec
+  sbc.w pointerTop
+  sta.w scopeBeamY
+
+  lda.w scopePending
+  beq _scopePosition
+  lda.w scopeCalibratePending
+  beq _scopePosition
+  ; Select + trigger at the marker sets relative offsets until reset.
+  ; Keep the old calibration if the measurement falls in a border.
+  stz.w scopePending
+  lda.w scopeBeamX
+  cmp #256
+  bcs _scopeOutside
+  lda.w scopeBeamY
+  cmp #VIDEO.HEIGHT
+  bcs _scopeOutside
+  lda #128
+  sec
+  sbc.w scopeBeamX
+  sta.w scopeOffsetX
+  lda #VIDEO.HEIGHT/2
+  sec
+  sbc.w scopeBeamY
+  sta.w scopeOffsetY
+
+_scopePosition:
+  lda.w scopeBeamX
+  clc
+  adc.w scopeOffsetX
+  cmp #256
+  bcs _scopeOutside
+  tax
+  lda.w scopeBeamY
+  clc
+  adc.w scopeOffsetY
+  cmp #VIDEO.HEIGHT
+  bcs _scopeOutside
+  stx.w livePointerX
+  sta.w livePointerY
+  lda.w gunDevice
+  sta.w livePointerDevice
+  lda.w scopePending
+  beq +
+    stz.w scopePending
+    lda #JOY_BUTTON_A
+    tsb.w buttonsNow
++ rts
+_scopeOutside:
+  jmp _scopeOffscreen
+.ends
+
+; Rounded percentages, without touching the CPU multiplier/divider from
+; an interrupt or distorting the shorter vertical axis.
+.section "pointer percentages" superfree
+cpNormX:
+  .define px 0
+  .rept 256
+    .db (px*100+127)/255
+    .redefine px px+1
+  .endr
+cpNormY:
+  .redefine px 0
+  .rept VIDEO.HEIGHT
+    .db (px*100+79)/159
+    .redefine px px+1
+  .endr
+  .undefine px
+.ends
+
+.section "MouseBiosString" superfree
+  .db "START OF MOUSE BIOS"
+.ends

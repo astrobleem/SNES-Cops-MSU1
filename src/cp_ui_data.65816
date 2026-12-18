@@ -1,0 +1,55 @@
+.include "src/cp_ui_data.h"
+
+.section "COPS OBJ assets" superfree
+cp.ui.tiles:
+  .incbin "build/cp-ui/tiles.bin"
+cp.ui.tiles.end:
+cp.ui.colors:
+  .incbin "build/cp-ui/palette.bin"
+cp.ui.colors.end:
+cp.ui.oam:
+  .incbin "build/cp-ui/oam.bin"
+cp.ui.oam.end:
+
+cp.ui.driveLayout:
+  .incbin "build/cp-ui/drive.bin"
+cp.ui.resultLayout:
+  .incbin "build/cp-ui/result.bin"
+cp.ui.shootLayout:
+  .incbin "build/cp-ui/shoot.bin"
+
+; Two 7-pixel needles share the same 80-pixel rail. The range includes
+; both endpoints and leaves the 16-bit divider free for the input IRQ.
+cp.ui.needleX:
+  .define wheel 0
+  .rept 256
+    .db 106+(wheel*73+127)/255
+    .redefine wheel wheel+1
+  .endr
+cp.ui.segments:
+  .define amount 0
+  .rept 101
+    .db (amount+9)/10
+    .redefine amount amount+1
+  .endr
+
+; First pixel that maps to each percentage in core/input.65816. Entry
+; 101 is the exclusive screen edge (X wraps to zero before subtracting 8).
+cp.ui.guideX:
+  .db 0
+  .define pct 1
+  .rept 100
+    .db (pct*255-127+99)/100
+    .redefine pct pct+1
+  .endr
+  .db 0
+cp.ui.guideY:
+  .db 0
+  .redefine pct 1
+  .rept 100
+    .db (pct*159-79+99)/100
+    .redefine pct pct+1
+  .endr
+  .undefine pct
+  .db 160
+.ends

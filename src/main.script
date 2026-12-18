@@ -1,0 +1,688 @@
+  SCRIPT main
+.ACCU 16
+.INDEX 16
+  .def cpMsu hashPtr.1
+  .def cpSpc hashPtr.2
+
+  NEW Spc.CLS.PTR cpSpc
+  lda #0
+  CALL Spc.SpcIssueSamplePackUpload.MTD cpSpc
+  NEW Brightness.CLS.PTR objBrightness
+  lda #BRIGHTNESS.NONE
+  CALL Brightness.set.MTD objBrightness
+  NEW Msu1.CLS.PTR cpMsu
+  jsr cp.ui.init
+  ; Give the HUD atlas its own upload before scheduling the first picture.
+  stz.w cpState
+  jsr SavePC
+  rep #$31
+  lda.w cpState
+  bne +
+  inc.w cpState
+  rts
++ jsr cp.title
+  lda #1
+  jsr GLOBAL.checkFrameReachedSavePc
+  lda #BRIGHTNESS.FULL
+  CALL Brightness.set.MTD objBrightness
+
+  jsr SavePC
+  rep #$31
+  jsr cp.tick
+  jsr cp.ui.draw
+  rts
+
+; All chapter changes clear the current window. Only completed movie
+; frames advance the event timeline, even during a long MSU seek.
+cp.title:
+  ldx #cpEndVars-cpBegin-2
+- stz.w cpBegin,x
+  dex
+  dex
+  bpl -
+  inc.w cpDifficulty
+cp.menu:
+  stz.w cpState
+  stz.w cpFlash
+  lda.w cpDifficulty
+  eor #1
+  asl a
+  ora.w cpChoice
+cp.show:
+  sta.w cpScene
+  stz.w cpActive
+  stz.w cpWindow
+  stz.w cpPaused
+  stz.w cpClock
+  ldx #$ffff
+  stx.w cpPrevious
+  stx.w cpIndex
+  CALL Msu1.playVideo.MTD cpMsu
+  rts
+
+cp.tick:
+  ; A shot must refer to a displayed frame. Reloading has no aim
+  ; coordinates, so accept it even during a road-to-gun data seek.
+  lda.w cpState
+  cmp #1
+  beq cp.checkReload
+  cmp #2
+  bne cp.frame
+cp.checkReload:
+  lda.w cpPaused
+  bne cp.frame
+  lda.w inputDevice.trigger
+  bit #JOY_BUTTON_B
+  beq cp.frame
+  lda #6
+  sta.w cpAmmo
+  lda #3
+  jsr cp.sound
+cp.frame:
+  lda.w GLOBAL.currentFrame
+  bne +
+  rts
++ dec a
+  sta.w cpClock
+  lda.w inputDevice.trigger
+  sta.w cpButtons
+  lda.w cpState
+  beq cp.home
+  cmp #3
+  bcs cp.checkMovie
+  jmp cp.running
+cp.checkMovie:
+  cmp #6
+  bne cp.dialog
+  jmp cp.running
+cp.dialog:
+  lda.w cpButtons
+  bit #JOY_BUTTON_B
+  beq +
+  jmp cp.menu
++ bit #JOY_BUTTON_START | JOY_BUTTON_A
+  bne cp.confirm
+  jmp cp.idle
+cp.confirm:
+  lda.w cpState
+  cmp #3
+  bne +
+  jmp cp.restart
++ jmp cp.menu
+
+cp.home:
+  lda.w cpButtons
+  bit #JOY_BUTTON_X
+  beq cp.titleButtons
+cp.mixed:
+  stz.w cpScore
+  lda #12                   ; the first mixed chase
+  sta.w cpStage
+  jmp cp.enter
+cp.titleButtons:
+  bit #JOY_BUTTON_B
+  beq +
+  ldx #5
+  stx.w cpState
+  lda #4
+  jmp cp.show
++ bit #JOY_BUTTON_Y
+  beq +
+cp.assist:
+  lda.w cpDifficulty
+  eor #1
+  sta.w cpDifficulty
+  jmp cp.menu
++ bit #JOY_DIR_LEFT | JOY_DIR_RIGHT
+  beq ++
+  ldx #0
+  bit #JOY_DIR_LEFT
+  bne +
+  inx
++ stx.w cpChoice
+  jmp cp.menu
+++ bit #JOY_BUTTON_START
+  beq cp.trySelect
+  jmp cp.begin
+cp.trySelect:
+  bit #JOY_BUTTON_A
+  beq cp.idle
+  lda.w pointerDevice
+  bne cp.pointerSelect
+  jmp cp.begin
+cp.pointerSelect:
+  lda.w pointerPixelY
+  cmp #126
+  bcc cp.checkCard
+  cmp #141
+  bcs cp.idle
+  lda.w pointerPixelX
+  cmp #90
+  bcc cp.assist
+  cmp #164
+  bcs cp.helpCard
+  bra cp.mixed
+cp.helpCard:
+  lda #5
+  sta.w cpState
+  lda #4
+  jmp cp.show
+cp.checkCard:
+  cmp #74
+  bcc cp.idle
+  cmp #123
+  bcs cp.idle
+  lda.w pointerPixelX
+  asl a
+  xba
+  and #1
+  sta.w cpChoice
+  jmp cp.begin
+cp.idle:
+  rts
+
+cp.running:
+  lda.w cpButtons
+  bit #JOY_BUTTON_START
+  beq cp.checkPause
+  lda.w cpPaused
+  bne +
+  inc.w cpPaused
+  CALL Msu1.pause.MTD cpMsu
+  rts
++ stz.w cpPaused
+  CALL Msu1.resume.MTD cpMsu
+  rts
+cp.checkPause:
+  lda.w cpPaused
+  beq +
+  lda.w cpButtons
+  bit #JOY_BUTTON_B
+  beq cp.idle
+  jmp cp.menu
++ lda.w cpFlash
+  beq +
+  dec.w cpFlash
++ lda.w cpState
+  cmp #1
+  bne +
+  jmp cp.drive
++ cmp #2
+  bne +
+  jmp cp.shoot
++ jmp cp.finished
+
+cp.begin:
+  stz.w cpScore
+  lda.w cpChoice
+  asl a
+  asl a
+  asl a
+  asl a
+  asl a
+  sta.w cpStage
+cp.enter:
+  ldx.w cpStage
+  lda.l cpStages,x
+  bne +
+  jmp cp.win
++ sta.w cpStageStart
+  lda.w cpScore
+  sta.w cpSavedScore
+cp.restart:
+  lda.w cpSavedScore
+  sta.w cpScore
+  lda #3
+  sta.w cpLives
+  lda #6
+  sta.w cpAmmo
+  lda #100
+  sta.w cpFuel
+  lda #128
+  sta.w cpSteer
+  sta.w cpTarget
+  stz.w cpPenalty
+  stz.w cpTurns
+  stz.w cpDanger
+  stz.w cpTime
+  stz.w cpFlash
+  stz.w cpShots
+  lda.w cpStageStart
+cp.load:
+  sta.w cpScene
+  asl a
+  asl a
+  asl a
+  asl a
+  tax
+  stx.w cpNode
+  ; Driving may pin the pad's invisible pointer to a screen edge.
+  ; When switching from the wheel to a pad sight, start at center.
+  lda.w cpState
+  cmp #1
+  bne cp.mode
+  lda.l cpNodes,x
+  cmp #2
+  bne cp.mode
+  lda.w pointerDevice
+  bne cp.mode
+  lda #128
+  sta.w livePointerX
+  lda #80
+  sta.w livePointerY
+cp.mode:
+  lda.l cpNodes,x
+  sta.w cpState
+  lda.l cpNodes+2,x
+  sta.w cpRow
+  lda.l cpNodes+4,x
+  sta.w cpEnd
+  lda.l cpNodes+6,x
+  sta.w cpNext
+  lda.l cpNodes+8,x
+  sta.w cpFirst
+  lda.l cpNodes+10,x
+  sta.w cpFlags
+  lda.l cpNodes+12,x
+  sta.w cpRetry
+  lda.w cpScene
+  jmp cp.show
+
+cp.finished:
+  CALL Msu1.isDone.MTD cpMsu
+  bcs +
+  rts
++ lda.w cpNext
+cp.branch:
+  cmp #16
+  bcs cp.load
+  cmp #1
+  beq cp.clear
+  cmp #4
+  beq cp.win
+  cmp #3
+  beq cp.crashed
+  cmp #2
+  beq cp.penalty
+cp.failed:
+  lda.w cpFlags
+  bit #1
+  beq +
+  lda #9
+  bra cp.over
++ lda #7
+  bra cp.again
+cp.crashed:
+  lda #6
+cp.again:
+  ldx #3
+  stx.w cpState
+  jmp cp.show
+cp.win:
+  lda #8
+cp.over:
+  ldx #4
+  stx.w cpState
+  jmp cp.show
+cp.penalty:
+  dec.w cpLives
+  beq cp.failed
+  lda.w cpSavedScore
+  sta.w cpScore
+  lda #4
+  jsr cp.sound
+  lda.w cpStageStart
+  jmp cp.load
+cp.clear:
+  lda #500
+  jsr cp.addScore
+  inc.w cpStage
+  inc.w cpStage
+  jmp cp.enter
+
+cp.addScore:
+  clc
+  adc.w cpScore
+  bcc +
+  lda #$ffff
++ sta.w cpScore
+  rts
+cp.sound:
+  sta.w cpFeedback
+  ldx #11
+  stx.w cpFlash
+  dec a
+  CALL Spc.SpcPlaySoundEffect.MTD cpSpc
+  rts
+
+; A or Up is the pedal. Pad steering returns gently toward center;
+; an active mouse instead reports an absolute wheel position.
+cp.drive:
+  lda.w inputDevice.press
+  bit #JOY_DIR_LEFT
+  beq cp.right
+  lda.w cpSteer
+  sec
+  sbc #4
+  bcs cp.wheel
+  lda #0
+  bra cp.wheel
+cp.right:
+  bit #JOY_DIR_RIGHT
+  beq cp.centre
+  lda.w cpSteer
+  clc
+  adc #4
+  cmp #256
+  bcc cp.wheel
+  lda #255
+  bra cp.wheel
+cp.centre:
+  lda.w pointerDevice
+  cmp #1
+  bne +
+  lda.w pointerPixelX
+  bra cp.wheel
++ lda.w cpSteer
+  cmp #128
+  beq cp.wheel
+  bcc +
+  dec a
+  bra cp.wheel
++ inc a
+cp.wheel:
+  cmp.w cpSteer
+  beq +
+  inc.w cpTurns
++ sta.w cpSteer
+  lda.w cpClock
+  cmp.w cpPrevious
+  beq cp.noDrive
+  sta.w cpPrevious
+  sec
+  sbc.w cpFirst
+  bcc cp.noDrive
+  asl a
+  clc
+  adc.w cpRow
+  cmp.w cpEnd
+  bcc +
+cp.noDrive:
+  jmp cp.finished
++ tax
+  lda #1
+  sta.w cpActive
+  lda.l cpRoad,x
+  and #255
+  sta.w cpTarget
+  lda.l cpRoad+1,x
+  and #255
+  sta.w cpEventMode
+  ; Track steering error once per video picture. Brief excursions are
+  ; harmless. Holding the wheel on the wrong side causes a collision.
+  lda.w cpSteer
+  sec
+  sbc.w cpTarget
+  bcs +
+  eor #$ffff
+  inc a
++ sta.w cpError
+  inc.w cpTime
+  lda.w cpDifficulty
+  beq +
+  lda #88
+  bra cp.tolerance
++ lda #60
+cp.tolerance:
+  cmp.w cpError
+  bcs cp.onRoad
+  inc.w cpPenalty
+  lda.w cpEventMode
+  cmp #3
+  beq cp.offRoad
+  cmp #6
+  bne +
+  lda.w cpSteer
+  cmp.w cpTarget
+  bcs cp.offRoad
+  bra cp.onRoad
++ cmp #7
+  bne cp.onRoad
+  lda.w cpSteer
+  cmp.w cpTarget
+  bcs cp.onRoad
+cp.offRoad:
+  inc.w cpDanger
+  lda.w cpDanger
+  cmp #25
+  bcc cp.gas
+  bra cp.wreck
+cp.onRoad:
+  stz.w cpDanger
+cp.gas:
+  ; Charge for distance even when the steering is perfect. Assist
+  ; reserves fuel for a recovery. The pedal and wrong-way charges add
+  ; to this consumption, which is tied to completed movie frames.
+  lda.w cpTime
+  and #31
+  bne cp.pedal
+  lda.w cpPenalty
+  clc
+  adc #6
+  sta.w cpPenalty
+cp.pedal:
+  lda.w inputDevice.press
+  bit #JOY_BUTTON_A | JOY_DIR_UP
+  bne +
+  inc.w cpPenalty
+  inc.w cpPenalty
++ lda.w cpTime
+  cmp #240
+  bcc +
+  lda.w cpTurns
+  beq cp.wreck
++ lda.w cpPenalty
+  cmp #6
+  bcc cp.driveEnd
+  sbc #6
+  sta.w cpPenalty
+  dec.w cpFuel
+  bne cp.driveEnd
+  lda #5
+  jmp cp.again
+cp.wreck:
+  lda.w cpRetry
+  bne +
+  jmp cp.crashed
++ jmp cp.load
+cp.driveEnd:
+  jmp cp.finished
+
+; Rows advance at the end of the last displayed picture in each window.
+; A miss in the first window can still be salvaged after a vest strike.
+cp.shoot:
+  ldx.w cpRow
+  cpx.w cpEnd
+  bcs cp.noEvent
+  lda.w cpClock
+  cmp.w cpPrevious
+  beq cp.aim
+  sta.w cpPrevious
+cp.advance:
+  cmp.l cpEvents,x
+  bcc cp.aim
+  txa
+  clc
+  adc #16
+  tax
+  stx.w cpRow
+  cpx.w cpEnd
+  bcs cp.noEvent
+  lda.w cpClock
+  bra cp.advance
+cp.noEvent:
+  stz.w cpActive
+  stz.w cpWindow
+  jmp cp.finished
+cp.aim:
+  cpx.w cpIndex
+  beq cp.checkAim
+  stx.w cpIndex
+  lda.l cpEvents+12,x
+  beq cp.checkAim
+  dec.w cpLives
+  bne +
+  jmp cp.failed
++ lda #4
+  jsr cp.sound
+  ldx.w cpRow
+cp.checkAim:
+  stz.w cpActive
+  stz.w cpWindow
+  lda.w cpClock
+  cmp.l cpEvents+2,x
+  bcc cp.poll
+  cmp.l cpEvents+4,x
+  bcs cp.poll
+  inc.w cpWindow
+  lda.l cpEvents+14,x
+  bne +
+  inc.w cpActive
++ lda.l cpEvents+8,x
+  and #$ff
+  sta.w cpLeft
+  lda.l cpEvents+9,x
+  and #$ff
+  sta.w cpRight
+  lda.l cpEvents+10,x
+  and #$ff
+  sta.w cpTop
+  lda.l cpEvents+11,x
+  and #$ff
+  sta.w cpBottom
+  ; Allow a small margin for CRT calibration and moving objects.
+  ; The same bracket coordinates are used for drawing and collision.
+  lda.w cpDifficulty
+  beq cp.poll
+  lda.w cpActive
+  beq cp.poll
+  ldx #0
+cp.widen:
+  lda.w cpLeft,x
+  sec
+  sbc #2
+  bcs +
+  lda #0
++ sta.w cpLeft,x
+  lda.w cpRight,x
+  clc
+  adc #2
+  cmp #101
+  bcc +
+  lda #100
++ sta.w cpRight,x
+  inx
+  inx
+  inx
+  inx
+  cpx #8
+  bcc cp.widen
+cp.poll:
+  lda.w cpButtons
+  bit #JOY_BUTTON_A
+  bne +
+  jmp cp.finished
++ lda.w cpFlags
+  bit #1
+  beq +
+  inc.w cpShots
+  lda.w cpShots
+  cmp #4
+  bcc +
+  jmp cp.failed
++ lda.w cpAmmo
+  bne +
+  lda #5
+  sta.w cpFeedback
+  lda #15
+  sta.w cpFlash
+  jmp cp.finished
++ dec.w cpAmmo
+  lda.w cpWindow
+  beq cp.miss
+  ldx #0
+  ldy #0
+  stz.w cpQuality
+cp.axis:
+  ; Hit-test both axes in the same space as the visible brackets.
+  lda.w pointerNormX,x
+  cmp.w cpLeft,y
+  bcc cp.miss
+  cmp.w cpRight,y
+  beq +
+  bcs cp.miss
++ lda.w cpRight,y
+  sec
+  sbc.w cpLeft,y
+  lsr a
+  sta.w cpMargin
+  clc
+  adc.w cpLeft,y
+  sec
+  sbc.w pointerNormX,x
+  bcs +
+  eor #$ffff
+  inc a
++ cmp.w cpMargin
+  bcs cp.nextAxis
+  inc.w cpQuality
+  lsr.w cpMargin
+  cmp.w cpMargin
+  bcs cp.nextAxis
+  inc.w cpQuality
+cp.nextAxis:
+  inx
+  inx
+  iny
+  iny
+  iny
+  iny
+  cpx #4
+  bcc cp.axis
+  ldx.w cpRow
+  lda.l cpEvents+14,x
+  beq cp.scored
+  lda #2
+  jsr cp.sound
+  bra cp.follow
+cp.miss:
+  lda #2
+  jsr cp.sound
+  jmp cp.finished
+cp.scored:
+  lda.w cpQuality
+  asl a
+  tax
+  lda.l cp.awards,x
+  jsr cp.addScore
+  lda.w cpFlags
+  bit #4
+  beq +
+  lda.w cpFuel
+  clc
+  adc #5
+  cmp #101
+  bcc cp.storeFuel
+  lda #100
+cp.storeFuel:
+  sta.w cpFuel
++ lda #1
+  jsr cp.sound
+cp.follow:
+  ldx.w cpRow
+  lda.l cpEvents+6,x
+  jmp cp.branch
+cp.awards:
+  .dw 100,200,300,400,500
+
+.include "src/cp_ui.inc"

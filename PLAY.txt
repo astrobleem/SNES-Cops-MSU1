@@ -1,0 +1,44 @@
+COPS   /   SNES MSU-1   /   v0.1
+
+The release contains COPS.sfc only. Keep COPS.msu and all 159 COPS-*.pcm
+tracks beside the ROM in one folder. See README.md to convert your own
+matching recording. Open COPS.sfc in an MSU-1 build of Snes9x or copy
+the entire folder to your SD card for hardware testing.
+
+QUICK START
+
+Press X at the title to jump straight to Caddy Pursuit. Hold Up for gas
+and steer left or right to match your blue marker to the gold marker.
+When FUEL changes to AMMO, aim and tap A. After the shot, get back on
+the gas. The first pursuit has five moving encounters.
+
+For a full run, pick DRIVE or SHOOT with Left or Right and press Start.
+Both routes have 15 stages. Your selection changes which call comes first.
+Y toggles Assist at the title. B opens the controls page.
+
+GAMEPAD
+
+Drive     Hold Up or A for gas. Steer with Left and Right.
+Shoot     Aim with the D-pad. Hold Y for fine aim. Tap A for each shot.
+Reload    Press B. The cylinder holds six rounds.
+Pause     Press Start to pause or resume. Press B while paused to quit.
+Retry     Press A or Start to retry the stage. Press B for the menu.
+
+Assist starts on. It marks valid shots with gold brackets and gives more
+steering tolerance. Watch for bystanders. The three red VEST indicators
+show how many hits you can take. The last showdown allows just three shots.
+
+MOUSE AND LIGHT GUN
+
+Mouse     Move sideways to steer. Hold left for gas. In a gun scene,
+          point and left-click to fire. Right-click reloads. Press both
+          buttons together to pause or resume.
+Gun       Keep a pad in port 1 for driving and a Super Scope receiver or
+          blue Konami Justifier in port 2. Use a compatible CRT. Fire
+          offscreen to reload. For calibration, hold Select on the pad
+          and shoot the center marker. The offset lasts until reset.
+
+The arcade EPROMs and capture supplied for this project provide the
+timings and footage. This build uses a custom route, scoring, HUD and
+three-shot ending. Some night sequences were retimed to fit the capture.
+Tested with Snes9x. Physical console and accessory tests are still needed.

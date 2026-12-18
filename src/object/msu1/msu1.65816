@@ -1,0 +1,1074 @@
+; Stream each frame into the hidden Mode 1 layer in two IRQs. The final
+; CGRAM transfer commits it. Chapter and frame pointer tables are used only
+; at start or on recovery, so steady-state playback never seeks.
+.include "src/object/msu1/msu1.h"
+.section "msu1"
+
+  METHOD init
+  sep #$20
+  jsr core.nmi.stop
+
+  jsr _isMsu1Present
+  bcs +
+    jsr core.nmi.start
+    TRIGGER_ERROR E_Msu1NotPresent
+
++
+  ;retry MSU-1 data file check: FXPAK hot-boot may need time to map .msu file
+  rep #$10
+  ldy.w #128
+_msu1FileRetry:
+  jsr _isMsu1FilePresent
+  bcs _msu1FileOk
+  ;delay ~12ms between retries ($2000 iterations x 4 cycles @ 2.68MHz)
+  phx
+  ldx.w #$2000
+-   dex
+    bne -
+  plx
+  dey
+  bne _msu1FileRetry
+  ;all retries exhausted
+  jsr core.nmi.start
+  TRIGGER_ERROR E_Msu1FileNotPresent
+
+_msu1FileOk:
+  jsr _stopAudioTrack
+
+  jsr _getVideoMode
+  stz.b this.videoMode
+  rol.b this.videoMode
+  ; Calibrate the same window for HUD, Mouse and Scope, even on machines
+  ; whose region bit differs from their actual refresh rate.
+  beq +
+    lda.b #VIDEO.TOP.PAL
+    bra ++
++ lda.b #VIDEO.TOP.NTSC
+++ sta.w pointerTop
+
+  jsr core.nmi.start
+
+  stz.b this.videoPlaying
+  stz.b this.nextChapterScheduled
+  stz.b this.paused
+  stz.b this.frameBusy
+  stz.b this.forceFrameSeek
+  stz.b this.audioPending
+  stz.b this.cadenceHold
+  stz.b this.currentFrame+2
+  stz.w GLOBAL.currentFrame&$ffff+2
+  rep #$31
+  stz.b this.cadencePhase
+  stz.b this.currentFrame
+  stz.b this.currentChapter
+  stz.w GLOBAL.currentChapter
+  stz.w GLOBAL.currentFrame
+
+  NEW Background.framebuffer.CLS.PTR this.framebuffer.1.obj PALETTE.BPP.4 BG.LAYER.0 0 MSU1.FRAMEBUFFER.TILESIZE MSU1.FRAMEBUFFER.PALETTESIZE
+  NEW Background.framebuffer.CLS.PTR this.framebuffer.2.obj PALETTE.BPP.4 BG.LAYER.1 0 MSU1.FRAMEBUFFER.TILESIZE 0
+
+  CALL Background.framebuffer.makePhysical.MTD this.framebuffer.1.obj
+
+  CALL Background.framebuffer.getAllocatedTilemap.MTD this.framebuffer.1.obj
+  stx.b this.framebuffer.1.tilemap
+
+  CALL Background.framebuffer.getAllocatedTiles.MTD this.framebuffer.1.obj
+  stx.b this.framebuffer.1.tiles
+
+  CALL Background.framebuffer.getAllocatedPalette.MTD this.framebuffer.1.obj
+  stx.b this.framebuffer.1.palette
+  stx.b this.framebuffer.2.palette
+
+  CALL Background.framebuffer.makePhysical.MTD this.framebuffer.2.obj
+
+  CALL Background.framebuffer.getAllocatedTilemap.MTD this.framebuffer.2.obj
+  stx.b this.framebuffer.2.tilemap
+
+  CALL Background.framebuffer.getAllocatedTiles.MTD this.framebuffer.2.obj
+  stx.b this.framebuffer.2.tiles
+  
+  stz.b this.framebuffer.current.pointer
+  sep #$20
+  lda.b #BGMODE_MODE_1
+  sta.w ScreenMode
+
+  ; The BG windows mask video outside the viewport. Leave OBJ visible.
+  stz.w colorAdditionSelect
+  
+  lda.w MainScreen
+  and.b #(T_BG1_ENABLE | T_BG2_ENABLE | T_BG3_ENABLE | T_BG4_ENABLE) ~$ff
+  sta.w MainScreen
+
+  lda.b this.videoMode
+  NEW VideoMask.CLS.PTR this.videoMask
+
+  rts
+
+  METHOD play
+  php
+  sep #$20
+  ; Wait for the IRQ before reading another header or continuing an upload.
+  lda.b this.paused
+  ora.w GLOBAL.msuDmaPending
+  bne _playDone
+
+  ; Start PCM on the tick that displays the first frame. An immediate
+  ; rewind can already be scheduled for a one-frame clip: play its audio
+  ; before loading the next chapter and let it run during that upload.
+  lda.b this.audioPending
+  beq +
+    stz.b this.audioPending
+    rep #$31
+    lda.b this.currentChapter
+    jsr _playAudio
+    sep #$20
++ lda.b this.cadenceHold
+  beq +
+    stz.b this.cadenceHold
+    bra _playDone
++ lda.b this.nextChapterScheduled
+  beq +
+    jsr _startNextVideo
++ lda.b this.videoPlaying
+  beq _audioTick
+
+  jsr core.nmi.stop
+  sep #$20
+  lda.b this.frameBusy
+  beq +
+    lda.b this.audioResumePending
+    beq _finishFrame
+      jsr _resumeAudio
+_finishFrame:
+    jsr _uploadSecondChunk
+    bra ++
++ jsr _uploadFirstChunk
+++ jsr core.nmi.start
+_audioTick:
+  ; Menus can hold a still after the final upload. Keep watching PCM
+  ; through the end of its track so real hardware never emits static.
+  jsr _checkTrackEnd
+_playDone:
+  plp
+  rts
+
+  METHOD kill
+  rep #$31
+  jsr _stop
+
+  ldx #this.videoMask
+  jsr oop.object.exists
+  bcc +
+    CALL VideoMask.kill.MTD this.videoMask
++
+  ldx #this.framebuffer.1.obj
+  jsr oop.object.exists
+  bcc +
+    CALL Background.framebuffer.kill.MTD this.framebuffer.1.obj
++
+  ldx #this.framebuffer.2.obj
+  jsr oop.object.exists
+  bcc +
+    CALL Background.framebuffer.kill.MTD this.framebuffer.2.obj
++
+
+  ; Restore normal color output outside the masked video window.
+  sep #$20
+  stz.w colorAdditionSelect
+  rep #$31
+
+  lda #OBJR_kill
+  sta 3,s
+  rts
+
+; Keep the output muted after EOF, including while reloading a paused frame.
+_checkTrackEnd:
+  php
+  sep #$20
+  lda.b this.audioResumePending
+  bne +
+  lda.b this.audioReady
+  beq +
+  ; FXPAK may take a few refreshes to report PLAY after a successful start.
+  lda.b this.audioGraceFrames
+  beq ++
+    dec.b this.audioGraceFrames
+    bra +
+++ lda.l MSU_STATUS
+  and.b #MSU_STATUS_AUDIO_PLAY
+  bne +
+    stz.b this.audioReady
+    lda.b #MSU_VOLUME_MUTE
+    sta.l MSU_VOLUME
++ plp
+  rts
+
+; Carry set when the last frame has been presented, including one-frame clips.
+  METHOD isDone
+  php
+  sep #$20
+  lda.b this.videoPlaying
+  ora.b this.nextChapterScheduled
+  ora.b this.paused
+  ora.b this.cadenceHold
+  ora.w GLOBAL.msuDmaPending
+  bne +
+    plp
+    sec
+    rts
++ plp
+  clc
+  rts
+
+_uploadFirstChunk:
+  rep #$31
+  lda.w #MSU1_FRAME_RETRIES
+  sta.b this.frameRetries
+  sep #$20
+  lda.b this.forceFrameSeek
+  beq _msu1ReadFrame
+  stz.b this.forceFrameSeek
+  bra _msu1FrameRetry
+
+_msu1ReadFrame:
+  ;Normal playback is sequential. Only a mismatch, invalid header or aborted
+  ;transfer needs the two extra seeks through the frame pointer table.
+  sep #$20
+  lda.l MSU_DATA
+  xba
+  lda.l MSU_DATA
+  xba
+  rep #$31
+  cmp.b this.currentFrame
+  bne _msu1FrameRetry
+  jsr _msu1SetupFrameLength
+  bcs _msu1FrameValid
+
+_msu1FrameRetry:
+  rep #$31
+  lda.b this.frameRetries
+  beq _msu1FrameFailed
+  dec.b this.frameRetries
+  jsr _msu1SeekToFrame
+  bra _msu1ReadFrame
+
+_msu1FrameFailed:
+  pei (this.currentChapter)
+  pei (this.currentFrame)
+  TRIGGER_ERROR E_Msu1FrameBad
+
+_msu1FrameValid:
+  ;Always write the hidden layer. A dropped upload or pause can leave the
+  ;previous target undisplayed, so blindly toggling it is unsafe.
+  ldx.w #0
+  lda.w MainScreen
+  bit.w #T_BG2_ENABLE
+  bne +
+    ldx.w #this.framebuffer.2.obj - this.framebuffer.1.obj
++ stx.b this.framebuffer.current.pointer
+  jsr _setVideoScroll
+
+  ;transfer tilemap
+  tsx
+  sep #$20
+  lda #DMA_TRANSFER.VRAM | DMA_TRANSFER.OPTION.FIXED_SOURCE | DMA_TRANSFER.OPTION.MSU_VIDEO		;transfer type
+  pha
+  pea MSU_DATA	;source adress
+  lda #0		;source bank
+  pha
+  rep #$31
+  phx
+  ldx.b this.framebuffer.current.pointer
+  lda.b this.framebuffer.1.tilemap,x
+  plx
+  pha
+
+  pei (this.tilemapLength)
+  jsr core.dma.registerTransfer
+  txs
+  bcs +
+    bra _abortFrame
+
++ ;transfer tiles
+  tsx
+  sep #$20
+  lda #DMA_TRANSFER.VRAM | DMA_TRANSFER.OPTION.FIXED_SOURCE | DMA_TRANSFER.OPTION.MSU_VIDEO		;transfer type
+  pha
+  pea MSU_DATA	;source adress
+  lda #0		;source bank
+  pha
+
+  rep #$31
+  phx
+  ldx.b this.framebuffer.current.pointer
+  lda.b this.framebuffer.1.tiles,x
+  plx
+  pha
+
+  ;Split evenly across two IRQs. Header validation guarantees both halves
+  ;fit, so the byte after the second half is always the palette.
+  lda.b this.tilesLength
+  lsr a
+  sta.b this.tileTransferRemainder
+  pha
+  jsr core.dma.registerTransfer
+  txs
+  bcc _abortFrame
+
+  ;Only a fully queued first half permits a second transfer.
+  sep #$20
+  lda.b #TRUE
+  sta.b this.frameBusy
+  rts
+
+_abortFrame:
+  ;The data port may be pointing into the middle of a payload. Never use
+  ;those bytes as a header or a palette, even if the frame ID would match.
+  sep #$20
+  stz.b this.frameBusy
+  lda.b #TRUE
+  sta.b this.forceFrameSeek
+  rts
+
+/**
+* determine video mode (pal/ntsc)
+* don't check $213f, but cycle-count how long a frame takes instead
+*
+* @return c<bool>	set if PAL mode detected, clear if NTSC mode detected
+*/
+_getVideoMode:
+  php
+  rep #$31
+  sep #$20
+  lda #0
+  sta.l MEMSEL
+  ldx #$ffff
+-	lda.l HVBJOY
+	bmi -
+
+-	lda.l HVBJOY
+	bpl -
+
+-	inx
+	lda.l HVBJOY
+	bmi -
+  cpx.w #MSU1_VIDEOMODE_THRESHOLD
+  bcc _isNtsc
+  
+  lda #MEMSEL_FASTROM_ENABLE
+  sta.l MEMSEL
+
+  plp
+  sec
+  rts
+
+_isNtsc:
+  lda #MEMSEL_FASTROM_ENABLE
+  sta.l MEMSEL
+  
+  ;reserve a bit more blanking time for NTSC mode.
+  jsr core.irq.position.get
+  ldy.w #IRQ.VPOS.NTSC
+  jsr core.irq.position.set
+  
+  plp
+  clc
+  rts
+
+; Queue the rest of the tiles, then the palette that commits this frame.
+_uploadSecondChunk:
+  rep #$31
+	tsx
+	sep #$20
+	lda #DMA_TRANSFER.VRAM | DMA_TRANSFER.OPTION.FIXED_SOURCE | DMA_TRANSFER.OPTION.MSU_VIDEO		;transfer type
+	pha
+	pea MSU_DATA	;source adress
+	lda #0		;source bank
+	pha
+
+	rep #$31
+	phx
+	ldx.b this.framebuffer.current.pointer
+	lda.b this.framebuffer.1.tiles,x
+	clc
+
+	adc.b this.tileTransferRemainder
+	plx
+	pha
+
+    pei (this.tileTransferRemainder)
+	jsr core.dma.registerTransfer
+	txs
+	bcs +
+      jmp _abortFrame
+
++ ;transfer palette (sequential after tiles in MSU stream)
+  tsx
+  sep #$20
+  lda #DMA_TRANSFER.CGRAM | DMA_TRANSFER.OPTION.FIXED_SOURCE | DMA_TRANSFER.OPTION.MSU_VIDEO
+  pha
+  pea MSU_DATA	;source adress (MSU data port, sequential after tiles)
+  lda #0		;source bank
+  pha
+
+  rep #$31
+  phx
+  ldx.b this.framebuffer.current.pointer
+  lda.b this.framebuffer.1.palette,x
+  plx
+  pha
+
+  pei (this.paletteLength)
+
+  jsr core.dma.registerTransfer
+  txs
+  bcs +
+    jmp _abortFrame
+
++ sep #$20
+  stz.b this.frameBusy
+
+  ; Each frame takes two refreshes plus a fractional third refresh. Carry
+  ; schedules the extra tick. Preserve the phase over pauses and repeats.
+  lda.b this.videoMode
+  rep #$31
+  beq +
+    lda.w #MSU1_PHASE_PAL
+    bra ++
++ lda.w #MSU1_PHASE_NTSC
+++ adc.b this.cadencePhase
+  sta.b this.cadencePhase
+  sep #$20
+  rol.b this.cadenceHold
+
+  ; Arm PCM only after the very first frame, never when its 16-bit ID wraps.
+  rep #$31
+  lda.b this.currentFrame
+  bne +
+  sep #$20
+  lda.b this.currentFrame+2
+  bne +
+    inc.b this.audioPending
++ ; Keep the full 24-bit frame number for EOF and pointer-table recovery.
+  rep #$31
+  inc.b this.currentFrame
+  bne +
+    sep #$20
+    inc.b this.currentFrame+2
+    lda.b this.currentFrame+2
+    sta.w GLOBAL.currentFrame&$ffff+2
+    rep #$20
++ lda.b this.currentFrame
+  sta.w GLOBAL.currentFrame
+  cmp.b this.frameCount
+  bne +
+  sep #$20
+  lda.b this.currentFrame+2
+  cmp.b this.frameCount+2
+  bne +
+    stz.b this.videoPlaying
++ rts
+
+/**
+* Decode the packed 11/11/8-bit lengths, leaving MSU_DATA at the tilemap.
+* Carry set on success. Clamping a corrupt length would shift all later
+* transfers in this sequential stream, potentially sending tile data to CGRAM.
+*/
+_msu1SetupFrameLength:
+  php
+  sep #$20
+  lda.l MSU_DATA
+  sta.b this.tmp
+  lda.l MSU_DATA
+  sta.b this.tmp+1
+  lda.l MSU_DATA
+  sta.b this.tmp+2
+  lda.l MSU_DATA
+  sta.b this.tmp+3
+
+  rep #$31
+  lda.b this.tmp
+  and.w #$7ff
+  ; This player supports a 32x20 tilemap for a 256x160 picture.
+  cmp.w #32*VIDEO.HEIGHT/8
+  bne _msu1BadLengths
+  asl a
+  sta.b this.tilemapLength
+
+  lda.b this.tmp+1
+  lsr a
+  lsr a
+  lsr a
+  and.w #$7ff
+  beq _msu1BadLengths
+  cmp.w #(MSU1.FRAMEBUFFER.TILESIZE / 32) + 1
+  bcs _msu1BadLengths
+  ;4bpp tiles always contain 32 bytes.
+  asl a
+  asl a
+  asl a
+  asl a
+  asl a
+  sta.b this.tilesLength
+
+  lda.b this.tmp+2
+  bit.w #$c000                     ; reserved bits
+  bne _msu1BadLengths
+  asl a
+  asl a
+  xba
+  and.w #$ff
+  beq _msu1BadLengths
+  bit.w #$0f                       ; groups of 16 colors
+  bne _msu1BadLengths
+  asl a
+  cmp.w #MSU1.FRAMEBUFFER.PALETTESIZE + 1
+  bcs _msu1BadLengths
+  sta.b this.paletteLength
+  plp
+  sec
+  rts
+
+_msu1BadLengths:
+  plp
+  clc
+  rts
+
+; Seek to the chapter pointer, then to the chapter header.
+_msu1SeekToChapter:
+  php
+  rep #$31
+  sta.b this.tmp
+  stz.b this.tmp+2
+  lda.w #MSU1_FILE.POINTER
+  jsr _pointerOffset
+  jsr _seekPointer
+
+  sep #$20
+  lda.l MSU_DATA
+  sta.b this.currentChapterPointer
+  lda.l MSU_DATA
+  sta.b this.currentChapterPointer+1
+  lda.l MSU_DATA
+  sta.b this.currentChapterPointer+2
+  lda.l MSU_DATA
+  sta.b this.currentChapterPointer+3
+
+  rep #$31
+  tsx
+  pei (this.currentChapterPointer)
+  pei (this.currentChapterPointer+2)
+  jsr _msu1SetAdress
+  txs
+  plp
+  rts
+
+; Recover the current 24-bit frame through the chapter's pointer table.
+_msu1SeekToFrame:
+  php
+  rep #$31
+  lda.b this.currentFrame
+  sta.b this.tmp
+  lda.b this.currentFrame+2
+  and.w #$ff
+  sta.b this.tmp+2
+  lda.w #MSU1_CHAPTER.POINTER
+  jsr _pointerOffset
+  lda.b this.tmp
+  clc
+  adc.b this.currentChapterPointer
+  sta.b this.tmp
+  lda.b this.tmp+2
+  adc.b this.currentChapterPointer+2
+  sta.b this.tmp+2
+  jsr _seekPointer
+  jsr _msu1ReadFramePointer
+  plp
+  rts
+
+; tmp = 4 * index + header length in A, carrying across bank boundaries.
+_pointerOffset:
+  asl.b this.tmp
+  rol.b this.tmp+2
+  asl.b this.tmp
+  rol.b this.tmp+2
+  clc
+  adc.b this.tmp
+  sta.b this.tmp
+  bcc +
+    inc.b this.tmp+2
++ rts
+
+_seekPointer:
+  tsx
+  pei (this.tmp)
+  pei (this.tmp+2)
+  jsr _msu1SetAdress
+  txs
+  rts
+
+;The MSU data port is positioned at a frame pointer, X is 16-bit.
+_msu1ReadFramePointer:
+  sep #$20
+  lda.l MSU_DATA
+  sta.b this.currentFramePointer
+  lda.l MSU_DATA
+  sta.b this.currentFramePointer+1
+  lda.l MSU_DATA
+  sta.b this.currentFramePointer+2
+  lda.l MSU_DATA
+  sta.b this.currentFramePointer+3
+
+
+  rep #$31
+  tsx
+  pei (this.currentFramePointer)
+  pei (this.currentFramePointer+2)
+  jsr _msu1SetAdress
+  txs
+  rts
+
+
+; A = 16-bit chapter ID. Reuse both framebuffers on every branch.
+  METHOD playVideo
+  php
+  rep #$31
+  cmp.b this.chapterCount
+  bcc +
+    TRIGGER_ERROR E_Msu1InvalidChapterRequested
++ sta.b this.nextChapter
+  ; Cancel a cut made during an active upload. At a natural boundary,
+  ; however, let the final frame's audio run until the next picture is
+  ; presented. A single-frame clip may still be waiting to start PCM.
+  sep #$20
+  lda.b this.videoPlaying
+  ora.w GLOBAL.msuDmaPending
+  ora.b this.paused
+  beq +
+    stz.b this.audioPending
+    stz.b this.audioReady
+    lda.b #MSU_VOLUME_MUTE
+    sta.l MSU_VOLUME
+    lda.b #0
+    sta.l MSU_CONTROL
++ rep #$31
+  stz.b this.currentFrame
+  stz.w GLOBAL.currentFrame
+  sep #$20
+  stz.b this.currentFrame+2
+  stz.w GLOBAL.currentFrame&$ffff+2
+  stz.b this.paused
+  stz.b this.frameBusy
+  stz.b this.cadenceHold
+  stz.b this.audioResumePending
+  stz.b this.videoPlaying
+  lda.b #TRUE
+  sta.b this.nextChapterScheduled
+  plp
+  rts
+
+_startNextVideo:
+  php
+  rep #$31
+  sep #$20
+  jsr core.nmi.stop
+
+  stz.b this.nextChapterScheduled
+  rep #$20
+  lda.b this.nextChapter
+  sta.b this.currentChapter
+  sta.w GLOBAL.currentChapter
+  jsr _msu1SeekToChapter
+  ;Read the chapter header sequentially. Only the low ID byte is stored.
+  ;Reject empty chapters before reading a pointer.
+  jsr _readChapterHeader
+  bcs +
+    lda.b this.currentChapter
+    jsr _msu1SeekToChapter
+    jsr _readChapterHeader
+    bcs +
+      pei (this.currentChapter)
+      TRIGGER_ERROR E_Msu1InvalidChapter
+
++ sep #$20
+  stz.b this.forceFrameSeek
+  lda.b #TRUE
+  sta.b this.videoPlaying
+
+  rep #$31
+  ; First frame pointer follows the chapter header.
+  jsr _msu1ReadFramePointer
+
+  jsr core.nmi.start
+
+  plp
+  rts
+
+; Visible scanline zero fetches BG row scroll+1. Set only the hidden BG
+; so a transition between old and new clips never moves the visible image.
+_setVideoScroll:
+  lda.b this.videoMode
+  and.w #$ff
+  beq +
+    lda.w #255-VIDEO.TOP.PAL
+    bra ++
++ lda.w #255-VIDEO.TOP.NTSC
+++ cpx.w #0
+  beq +
+    sta.w yScrollBG2
+    rts
++ sta.w yScrollBG1
+  rts
+
+_readChapterHeader:
+  sep #$20
+  lda.l MSU_DATA
+  cmp.b this.currentChapter
+  bne _badChapterHeader
+  lda.l MSU_DATA
+  sta.b this.frameCount
+  lda.l MSU_DATA
+  sta.b this.frameCount+1
+  lda.l MSU_DATA
+  sta.b this.frameCount+2
+  ora.b this.frameCount
+  ora.b this.frameCount+1
+  beq _badChapterHeader
+  rep #$20
+  sec
+  rts
+_badChapterHeader:
+  rep #$20
+  clc
+  rts
+
+  METHOD stop
+  php
+  rep #$20
+  stz.w GLOBAL.currentFrame
+  sep #$20
+  stz.b this.paused
+  stz.b this.videoPlaying
+  stz.b this.frameBusy
+  stz.b this.nextChapterScheduled
+  stz.w GLOBAL.currentFrame&$ffff+2
+  stz.b this.cadenceHold
+  stz.b this.audioPending
+
+  jsr _stopAudioTrack
+
+  ;Teardown must not start another seek. A new instance checks the
+  ;header itself, and in-game cuts seek directly to the next chapter.
+  plp
+  rts
+
+  ; Preserve the script API, which returns the low 16 bits in A.
+  METHOD getCurrentFrame
+  php
+  rep #$31
+  lda.b this.currentFrame
+  plp
+  rts
+
+
+/**
+* returns carry set if msu1 hardware was found
+*
+* @return carry bool	set if ok
+*/
+_isMsu1Present:
+  php
+  rep #$31
+  sep #$20
+  ldx.w #0
+-	lda.l MSU_ID,x
+	cmp.l msu1HardwareIdentifier,x
+	bne _msu1Missing
+	inx
+	cpx #msu1HardwareIdentifier.end-msu1HardwareIdentifier
+	bne -
+  plp
+  sec
+  rts
+
+_msu1Missing:
+  plp
+  clc
+  rts
+
+/**
+* returns carry set if msu1 datafile contains correct signature ("S-MSU1" + matching game title)
+*
+* @return carry bool	set if ok
+*/
+_isMsu1FilePresent:
+  php
+  rep #$31
+  sep #$20
+  
+  tsx
+  pea MSU1_FILE.ID
+  pea MSU1_FILE.ID >> 16
+  jsr _msu1SetAdress
+  txs
+
+  ldx.w #0
+-	lda.l MSU_DATA
+	cmp.l msu1HardwareIdentifier,x
+	bne _msu1FileMissing
+	inx
+	cpx #msu1HardwareIdentifier.end-msu1HardwareIdentifier
+	bne -
+
+  ;Title and config immediately follow the signature. Read them together
+  ;so a hot boot needs one data seek, not five.
+  ldx.w #0
+-	lda.l MSU_DATA
+	cmp.l SNESHEADER.TITLE,x
+	bne _msu1FileMissing
+	inx
+	cpx #MSU1_FILE.TITLE.LEN
+	bne -
+  lda.l MSU_DATA
+  cmp.b #5                         ; log2(bytes per tile) for 4bpp
+  bne _msu1FileMissing
+  sta.b this.bpp
+  lda.l MSU_DATA
+  ; Older converters always extracted at 24000/1001 even with a custom FPS label.
+  sta.b this.fps
+  lda.l MSU_DATA
+  sta.b this.chapterCount
+  lda.l MSU_DATA
+  sta.b this.chapterCount+1
+  rep #$20
+  lda.b this.chapterCount
+  beq _msu1FileMissing
+  plp
+  sec
+  rts
+
+_msu1FileMissing:
+  plp
+  clc
+  rts
+
+
+/**
+* seek to specified position in msu1 data file and wait for ack.
+* triggers exception if msu1 doesn't respond in time.
+*
+* @param stack int	32bit adress to seek to
+*/
+_msu1SetAdress:
+  php
+  rep #$31
+  phx
+
+  ;On a cold start DATA_BUSY can stay high until the first data seek.
+  ;Once we have issued one, never change its address while busy.
+  sep #$20
+  lda.w GLOBAL.msuDataSeekStarted
+  beq _msu1ColdDrain
+  ldx.w #MSU1_SEEK_TIMEOUT
+_msu1HotDrain:
+  dex
+  beq _msu1SetAdressTimeout
+  lda.l MSU_STATUS
+  bmi _msu1HotDrain
+  bra _msu1IssueSeek
+_msu1ColdDrain:
+  ldx.w #MSU1_DRAIN_TIMEOUT
+- dex
+  beq _msu1IssueSeek
+  lda.l MSU_STATUS
+  bmi -
+_msu1IssueSeek:
+  lda.b #1
+  sta.w GLOBAL.msuDataSeekStarted
+  rep #$31
+  lda 8,s
+  sta.l MSU_ADRESS
+  lda 6,s
+  sta.l MSU_ADRESS+2
+
+  nop   ;some delay seems to be required, otherwise, sd2snes sometimes reads from wrong address
+  nop
+  nop
+  nop
+  nop
+  nop
+  nop
+  nop
+
+  sep #$20
+  ldx.w #MSU1_SEEK_TIMEOUT
+-	dex
+	beq _msu1SetAdressTimeout
+	lda.l MSU_STATUS
+	bmi -
+
+  plx
+  plp
+  rts
+
+
+_msu1SetAdressTimeout:
+  TRIGGER_ERROR E_Msu1SeekTimeout
+
+
+/**
+* Mute and stop. Carry clear if the hardware never became ready.
+*
+*/
+_stopAudioTrack:
+  php
+  rep #$31
+  sep #$20
+
+  stz.b this.audioReady
+  stz.b this.audioResumePending
+  lda.b #MSU_VOLUME_MUTE
+  sta.l MSU_VOLUME
+
+  ;stop track
+  lda.b #0
+  sta.l MSU_TRACK	;necessary because audio busy flag is set by default(for whatever reason)
+  sta.l MSU_TRACK+1
+  sta.l MSU_CONTROL
+  plp
+  jmp _waitAudioBusy
+
+/**
+* Play the requested 16-bit track. Leave missing or stalled audio muted.
+*/
+  METHOD playAudio
+  php
+  rep #$31
+  sta.b this.currentTrack
+  sep #$20
+
+  ; A high-byte write opens a PCM file. Mute first, then select exactly
+  ; the requested track instead of opening track zero for every branch.
+  stz.b this.audioReady
+  stz.b this.audioResumePending
+  lda.b #MSU_VOLUME_MUTE
+  sta.l MSU_VOLUME
+  lda.b #0
+  sta.l MSU_CONTROL
+  lda.b this.currentTrack
+  sta.l MSU_TRACK
+  lda.b this.currentTrack+1
+  sta.l MSU_TRACK+1
+  jsr _waitAudioBusy
+  bcc _msu1playAudioError
+  lda.l MSU_STATUS
+  and.b #MSU_STATUS_AUDIO_ERROR
+  bne _msu1playAudioError
+
+  lda.b #MSU_CONTROL_PLAY
+  sta.l MSU_CONTROL
+  jsr _waitAudioBusy
+  bcc _msu1playAudioError
+  lda.l MSU_STATUS
+  and.b #MSU_STATUS_AUDIO_ERROR
+  bne _msu1playAudioError
+
+  ;Only enable output after a successful start (also prevents a DC click).
+  lda.b #TRUE
+  sta.b this.audioReady
+  lda.b #3
+  sta.b this.audioGraceFrames
+  lda.b #MSU_VOLUME_FULL
+  sta.l MSU_VOLUME
+_msu1playAudioError:
+  plp
+  rts
+
+_waitAudioBusy:
+  ;NMI can be disabled here. Bound the polling loop independently of the
+  ;frame counter and allow video/menu playback to continue without audio.
+  php
+  rep #$10
+  sep #$20
+  ldx.w #MSU1_SEEK_TIMEOUT
+- lda.l MSU_STATUS
+  and.b #MSU_STATUS_AUDIO_BUSY
+  beq +
+  dex
+  bne -
+  plp
+  clc
+  rts
++ plp
+  sec
+  rts
+
+/**
+* global state hack. Checks whether input frame number has been met.
+*
+* @param a<int,16bit>	frame number to check
+* @return c<bool>	true if requested frame number has been met
+*/
+GLOBAL.checkFrameReached:
+  rep #$31
+  pha
+
+  lda.w GLOBAL.currentFrame
+  cmp 1,s
+
+  pla
+  rts
+
+/**
+* pause video playback
+*/
+  METHOD pause
+  php
+  sep #$20
+  lda.b #TRUE
+  sta.b this.paused
+  ; An interrupted upload leaves the data port mid-frame. Re-seek on resume.
+  lda.b this.frameBusy
+  beq +
+    jsr _abortFrame
++ lda.b #MSU_VOLUME_MUTE
+  sta.l MSU_VOLUME
+  lda.b #0
+  sta.l MSU_CONTROL
+  plp
+  rts
+
+  METHOD resume
+  php
+  sep #$20
+  stz.b this.paused
+  lda.b this.nextChapterScheduled
+  bne +
+  lda.b this.audioReady
+  beq +
+  ; A pause between the two uploads costs one tick to re-read the first
+  ; half. Hold PCM for that tick too, so repeated pauses cannot add skew.
+  lda.b this.forceFrameSeek
+  beq _resumeNow
+    lda.b #TRUE
+    sta.b this.audioResumePending
+    bra +
+_resumeNow:
+  jsr _resumeAudio
++ plp
+  rts
+
+_resumeAudio:
+  stz.b this.audioResumePending
+  lda.b #MSU_CONTROL_PLAY
+  sta.l MSU_CONTROL
+  lda.b #3
+  sta.b this.audioGraceFrames
+  lda.b #MSU_VOLUME_FULL
+  sta.l MSU_VOLUME
+  rts
+
+
+
+  CLASS Msu1 playVideo stop pause resume isDone getCurrentFrame
+.ends

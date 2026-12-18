@@ -1,0 +1,26 @@
+# Local arcade inputs and generated media
+/ROMS/
+/ROMS.zip
+/u17.bin
+/u39.bin
+*.001
+*.002
+*.mp4
+*.MP4
+*.msu
+*.pcm
+*.rgb
+*.s16
+*.srm
+*.sav
+
+# Build and developer files
+/build/
+/distribution/
+.venv/
+__pycache__/
+*.pyc
+*.o
+*.obj
+.env
+.env.*
