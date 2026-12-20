@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   release:
-    if: github.repository == 'astrobleem/SNES-Cops-MSU1' && github.event.before == '625e3c8964b18524e4f461e82e623b16f0d83751'
+    if: github.repository == 'astrobleem/SNES-Cops-MSU1' && github.event.before == '2b3453c0dde49a89828983a1a30ac70fcb289357'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -17,7 +17,8 @@ jobs:
           GH_REPO: astrobleem/SNES-Cops-MSU1
         run: |
           set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' 'repos/astrobleem/SNES-Cops-MSU1/contents/prebuilt/COPS.sfc?ref=625e3c8964b18524e4f461e82e623b16f0d83751' > COPS.sfc
+          git clone --quiet --depth 5 --no-checkout https://github.com/astrobleem/SNES-Cops-MSU1.git source
+          git -C source show 625e3c8964b18524e4f461e82e623b16f0d83751:prebuilt/COPS.sfc > COPS.sfc
           echo "1732d259cc65daa7bde574326e88a63a916aee56aa21f004d19689c262b38a2a  COPS.sfc" | sha256sum --check
           cat > notes.md <<'NOTES'
           [**Download COPS.sfc**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/v0.2/COPS.sfc) (1 MiB)
