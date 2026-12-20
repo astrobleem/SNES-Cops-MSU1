@@ -214,7 +214,10 @@ cp.ui.pointer:
   lda #239
   sta.w GLOBAL.oamBuffer&$ffff+CPUI.CURSOR+1
   sta.w GLOBAL.oamBuffer&$ffff+CPUI.EDGE+1
-  lda.w scopeCalibrating
+  lda.w atClip
+  beq +
+    rts
++ lda.w scopeCalibrating
   beq +
     lda #128-7
     sta.w GLOBAL.oamBuffer&$ffff+CPUI.CURSOR

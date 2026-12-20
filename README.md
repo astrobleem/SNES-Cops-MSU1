@@ -1,6 +1,6 @@
 # COPS for SNES MSU-1
 
-[**Download COPS.sfc**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/v0.1/COPS.sfc) · [Release notes](https://github.com/astrobleem/SNES-Cops-MSU1/releases/tag/v0.1) · [Controls](PLAY.txt)
+[**Download COPS.sfc**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/v0.2/COPS.sfc) · [Release notes](https://github.com/astrobleem/SNES-Cops-MSU1/releases/tag/v0.2) · [Controls](PLAY.txt)
 
 Drive through four courses and take on shooting encounters across 15 stages. Press **X** on the title screen to jump straight into Caddy Pursuit, where you switch between the wheel and the gun five times.
 
@@ -81,3 +81,7 @@ python3 tools/check.py /path/to/snes9x_libretro.so distribution
 The first two tests run the relevant 6502 routines in py65 and compare the decoded source tables before the SNES timing adjustments. The emulator harness reads RAM to choose inputs. It controls the game through libretro, with no writes to game RAM. The pad-only mixed test cleared five encounters. Both complete routes passed with an emulated pad and Super Scope. The mouse and blue Justifier have input tests. Physical console timing, SD-card seek latency and CRT aim still need testing.
 
 The engine derives from astrobleem/SNES-CrimePatrol at a7d9783d1afb2fce6d892a2036ea833b458bb866. See LICENSE-VideoPlayer and tools/wla-dx-9.5-svn/LICENSE for component terms. Original EPROM dumps and source recordings are separate inputs and are excluded from the source archive.
+
+## Attract mode and Justifier tracking
+
+The new attract mode alternates driving and shooting clips. Press Start to play or trigger to return to the title. Leave the title menu idle for about 25 seconds. The blue Justifier reticle holds steady for movement up to three pixels per axis. Shots and calibration use fresh beam coordinates.

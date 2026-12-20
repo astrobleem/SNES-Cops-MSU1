@@ -609,10 +609,14 @@ _gunBeam:
   stz.w scopePending
   lda.w scopeBeamX
   cmp #256
-  bcs _scopeOutside
+  bcc +
+  jmp _scopeOffscreen
++
   lda.w scopeBeamY
   cmp #VIDEO.HEIGHT
-  bcs _scopeOutside
+  bcc +
+  jmp _scopeOffscreen
++
   lda #128
   sec
   sbc.w scopeBeamX
@@ -621,19 +625,55 @@ _gunBeam:
   sec
   sbc.w scopeBeamY
   sta.w scopeOffsetY
+  stz.w livePointerDevice       ; publish the new center even after Select is released
 
 _scopePosition:
   lda.w scopeBeamX
   clc
   adc.w scopeOffsetX
   cmp #256
-  bcs _scopeOutside
+  bcc +
+  jmp _scopeOffscreen
++
   tax
   lda.w scopeBeamY
   clc
   adc.w scopeOffsetY
   cmp #VIDEO.HEIGHT
-  bcs _scopeOutside
+  bcc +
+  jmp _scopeOffscreen
++
+  ; Keep an idle blue gun steady inside a three-dot square radius.
+  ; Compare to the last accepted aim so slow movement accumulates.
+  ; Shots, calibration and device changes always use the fresh latch.
+  ldy.w gunDevice
+  cpy #3
+  bne _publishBeam
+  cpy.w livePointerDevice
+  bne _publishBeam
+  ldy.w scopePending
+  bne _publishBeam
+  ldy.w scopeCalibrating
+  bne _publishBeam
+  pha
+  sec
+  sbc.w livePointerY
+  clc
+  adc #3
+  cmp #7
+  bcs _movedBeam
+  txa
+  sec
+  sbc.w livePointerX
+  clc
+  adc #3
+  cmp #7
+  bcs _movedBeam
+  pla
+  rts
+_movedBeam:
+  pla
+_publishBeam:
   stx.w livePointerX
   sta.w livePointerY
   lda.w gunDevice
@@ -644,8 +684,6 @@ _scopePosition:
     lda #JOY_BUTTON_A
     tsb.w buttonsNow
 + rts
-_scopeOutside:
-  jmp _scopeOffscreen
 .ends
 
 ; Rounded percentages, without touching the CPU multiplier/divider from

@@ -95,6 +95,10 @@ cpRun dw
 cpShots dw
 cpEventMode dw
 cpScene dw
+atIdle dw
+atX dw
+atY dw
+atClip dw
 cpEndVars ds 0
 .ends
 
