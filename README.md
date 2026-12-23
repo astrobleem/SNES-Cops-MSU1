@@ -1,6 +1,20 @@
 # COPS for SNES MSU-1
 
-[**Download COPS.sfc**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/v0.2/COPS.sfc) · [Release notes](https://github.com/astrobleem/SNES-Cops-MSU1/releases/tag/v0.2) · [Controls](PLAY.txt)
+## Download & play
+
+**First-time players need both downloads:**
+
+1. [**Download COPS.sfc (ROM)**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/v0.2/COPS.sfc)
+2. [**Download COPS Converter ZIP**](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/converter-v0.1/COPS-Converter.zip) to convert your own matching arcade capture. No ROM build or EPROM extraction is required.
+
+[Converter instructions](CONVERTER.md) · [ROM release notes](https://github.com/astrobleem/SNES-Cops-MSU1/releases/tag/v0.2) · [Controls](PLAY.txt)
+
+**Already converted?** Replace only `COPS.sfc`; keep the matching MSU, PCM tracks and saves.
+
+1. Extract the converter ZIP to a writable folder and put the ROM beside `ConvertMedia.cmd`.
+2. Install Python 3.11+, Pillow, FFmpeg and a C++17 compiler (Windows: WSL recommended). Allow at least 12 GiB working space.
+3. Drag your own matching capture (.001 split ZIP or MP4) onto `ConvertMedia.cmd`, or on Linux/WSL run `python3 tools/convert_media.py "/path/to/capture"`. Follow [the converter instructions](CONVERTER.md) for capture compatibility.
+4. Copy the complete `distribution/` folder to your MSU-1 setup.
 
 Drive through four courses and take on shooting encounters across 15 stages. Press **X** on the title screen to jump straight into Caddy Pursuit, where you switch between the wheel and the gun five times.
 
@@ -21,7 +35,7 @@ You can use a SNES Mouse for both driving and shooting. For a Super Scope or blu
 
 ## Prepare the media
 
-The converter uses the scene plan in `prebuilt/levels.json`. You can generate the media without assembling a ROM or extracting the arcade EPROMs. It requires the specific COPS USA capture described below. Other transfers have different edit points and will fail the checksum check.
+Use the [standalone converter ZIP](https://github.com/astrobleem/SNES-Cops-MSU1/releases/download/converter-v0.1/COPS-Converter.zip) and [converter instructions](CONVERTER.md) above for a first installation. This section describes the lower-level tools. The converter uses the scene plan in `prebuilt/levels.json`; no ROM assembly or EPROM extraction is required. It requires the specific COPS USA capture described below. Other transfers have different edit points and will fail the checksum check.
 
 Use Python 3.11 or newer, Pillow, FFmpeg with H.264 and AAC decoders, and a C++17 compiler such as g++. Allow 8 GiB of working space. Run the commands from the repository root in Linux or WSL.
 
@@ -42,7 +56,7 @@ cp prebuilt/COPS.sfc distribution/
 python3 tools/check_media.py distribution --plan prebuilt/levels.json
 ```
 
-Copy the contents of `distribution` into a single game folder. The result contains a 1 MiB HiROM, an MSU file with 11 single-frame interface chapters and 148 movie chapters, and 159 stereo tracks at 44.1 kHz. Track numbers 11 through 15 are intentionally unused. See the [encoder notes](tools/encoding/README.md) for tile and palette limits.
+The command above uses the repository-root prebuilt ROM. A standalone kit uses the separately downloaded ROM instead. Copy the contents of `distribution` into a single game folder. The result contains a 1 MiB HiROM, an MSU file with 11 single-frame interface chapters and 148 movie chapters, and 159 stereo tracks at 44.1 kHz. Track numbers 11 through 15 are intentionally unused. See the [encoder notes](tools/encoding/README.md) for tile and palette limits.
 
 ## Build the ROM
 
